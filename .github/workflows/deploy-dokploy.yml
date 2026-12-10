@@ -49,6 +49,11 @@ on:
         required: false
       TELEGRAM_CHAT_ID:
         required: false
+      CF_ACCESS_CLIENT_ID:
+        description: Cloudflare Access service token id, when the panel sits behind Access
+        required: false
+      CF_ACCESS_CLIENT_SECRET:
+        required: false
 
 permissions: {}
 
@@ -65,6 +70,8 @@ jobs:
     env:
       DOKPLOY_URL: ${{ inputs.dokploy-url }}
       DOKPLOY_TOKEN: ${{ secrets.DOKPLOY_TOKEN }}
+      CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+      CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
       APP_ID: ${{ inputs.application-id }}
       IMAGE_REF: ${{ inputs.image-ref }}
       HEALTH_URL: ${{ inputs.health-url }}
@@ -76,14 +83,22 @@ jobs:
         run: |
           set -euo pipefail
           body=$(jq -nc --arg id "$APP_ID" --arg img "$IMAGE_REF" '{applicationId:$id, dockerImage:$img}')
-          curl -fsS -o /dev/null -X POST "$DOKPLOY_URL/api/application.update" \
+          access=()
+          if [ -n "$CF_ACCESS_CLIENT_ID" ]; then
+            access=(-H "CF-Access-Client-Id: $CF_ACCESS_CLIENT_ID" -H "CF-Access-Client-Secret: $CF_ACCESS_CLIENT_SECRET")
+          fi
+          curl -fsS -o /dev/null -X POST "$DOKPLOY_URL/api/application.update" "${access[@]}" \
             -H "x-api-key: $DOKPLOY_TOKEN" -H 'content-type: application/json' -d "$body"
 
       - name: Deploy
         run: |
           set -euo pipefail
           body=$(jq -nc --arg id "$APP_ID" --arg t "${GITHUB_SHA::7}" '{applicationId:$id, title:("deploy " + $t)}')
-          curl -fsS -o /dev/null -X POST "$DOKPLOY_URL/api/application.deploy" \
+          access=()
+          if [ -n "$CF_ACCESS_CLIENT_ID" ]; then
+            access=(-H "CF-Access-Client-Id: $CF_ACCESS_CLIENT_ID" -H "CF-Access-Client-Secret: $CF_ACCESS_CLIENT_SECRET")
+          fi
+          curl -fsS -o /dev/null -X POST "$DOKPLOY_URL/api/application.deploy" "${access[@]}" \
             -H "x-api-key: $DOKPLOY_TOKEN" -H 'content-type: application/json' -d "$body"
 
       - name: Wait for the new version
