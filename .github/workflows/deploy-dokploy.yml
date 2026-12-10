@@ -157,7 +157,7 @@ jobs:
           esac
           if [ -n "$ORIGIN_IP" ]; then
             host=$(printf '%s' "$HEALTH_URL" | sed -E 's#^[a-z]+://([^/:]+).*#\1#')
-            resolve=(--resolve "$host:443:$ORIGIN_IP")
+            resolve+=(--resolve "$host:443:$ORIGIN_IP")
           fi
           # Three consecutive matches, so a version that Swarm later rolls back
           # is not reported as live.
