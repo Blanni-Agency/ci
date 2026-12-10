@@ -19,6 +19,12 @@ on:
         description: Public URL that returns JSON with a "version" field
         type: string
         required: true
+      origin-ip:
+        description: >-
+          Server IP to query directly (curl --resolve), skipping any CDN or
+          bot protection in front of the site. Empty = use public DNS.
+        type: string
+        default: ""
       environment:
         type: string
         default: production
@@ -55,6 +61,7 @@ jobs:
       APP_ID: ${{ inputs.application-id }}
       IMAGE_REF: ${{ inputs.image-ref }}
       HEALTH_URL: ${{ inputs.health-url }}
+      ORIGIN_IP: ${{ inputs.origin-ip }}
       TIMEOUT: ${{ inputs.timeout-seconds }}
     steps:
       - name: Point the application at the new image
@@ -74,15 +81,28 @@ jobs:
       - name: Wait for the new version
         run: |
           set -euo pipefail
+          resolve=()
+          if [ -n "$ORIGIN_IP" ]; then
+            host=$(printf '%s' "$HEALTH_URL" | sed -E 's#^[a-z]+://([^/:]+).*#\1#')
+            resolve=(--resolve "$host:443:$ORIGIN_IP")
+          fi
+          # Three consecutive matches, so a version that Swarm later rolls back
+          # is not reported as live.
+          needed=3 streak=0
           deadline=$(( $(date +%s) + TIMEOUT ))
           while :; do
-            version=$(curl -fsS --max-time 10 -H 'cache-control: no-cache' "$HEALTH_URL" 2>/dev/null | jq -r '.version // empty' 2>/dev/null || true)
+            version=$(curl -fsS --max-time 10 "${resolve[@]}" -H 'cache-control: no-cache' "$HEALTH_URL" 2>/dev/null | jq -r '.version // empty' 2>/dev/null || true)
             if [ "$version" = "$GITHUB_SHA" ]; then
-              echo "Live at $GITHUB_SHA"
-              exit 0
+              streak=$((streak + 1))
+              if [ "$streak" -ge "$needed" ]; then
+                echo "Live at $GITHUB_SHA"
+                exit 0
+              fi
+            else
+              streak=0
             fi
             if [ "$(date +%s)" -ge "$deadline" ]; then
-              echo "::error::$HEALTH_URL still reports '${version:-nothing}' after ${TIMEOUT}s; expected $GITHUB_SHA"
+              echo "::error::$HEALTH_URL reports '${version:-nothing}' after ${TIMEOUT}s; expected $GITHUB_SHA"
               exit 1
             fi
             sleep 10
