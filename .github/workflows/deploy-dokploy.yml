@@ -1,0 +1,103 @@
+name: deploy-dokploy
+
+# Points a Dokploy application at an immutable image, deploys it and waits
+# until the public health endpoint reports that exact commit.
+# If the new version never becomes healthy, Swarm rolls back on its own and
+# this job fails, so the failure is visible and notified.
+on:
+  workflow_call:
+    inputs:
+      image-ref:
+        description: Immutable image reference (<image>:<sha>@<digest>)
+        type: string
+        required: true
+      application-id:
+        description: Dokploy applicationId
+        type: string
+        required: true
+      health-url:
+        description: Public URL that returns JSON with a "version" field
+        type: string
+        required: true
+      environment:
+        type: string
+        default: production
+      dokploy-url:
+        description: Base URL of the Dokploy panel (pass it from a repository variable)
+        type: string
+        required: true
+      timeout-seconds:
+        type: number
+        default: 420
+    secrets:
+      DOKPLOY_TOKEN:
+        required: true
+      TELEGRAM_BOT_TOKEN:
+        required: false
+      TELEGRAM_CHAT_ID:
+        required: false
+
+permissions: {}
+
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions: {}
+    environment:
+      name: ${{ inputs.environment }}
+    concurrency:
+      group: deploy-${{ inputs.application-id }}
+      cancel-in-progress: false
+    env:
+      DOKPLOY_URL: ${{ inputs.dokploy-url }}
+      DOKPLOY_TOKEN: ${{ secrets.DOKPLOY_TOKEN }}
+      APP_ID: ${{ inputs.application-id }}
+      IMAGE_REF: ${{ inputs.image-ref }}
+      HEALTH_URL: ${{ inputs.health-url }}
+      TIMEOUT: ${{ inputs.timeout-seconds }}
+    steps:
+      - name: Point the application at the new image
+        run: |
+          set -euo pipefail
+          body=$(jq -nc --arg id "$APP_ID" --arg img "$IMAGE_REF" '{applicationId:$id, dockerImage:$img}')
+          curl -fsS -o /dev/null -X POST "$DOKPLOY_URL/api/application.update" \
+            -H "x-api-key: $DOKPLOY_TOKEN" -H 'content-type: application/json' -d "$body"
+
+      - name: Deploy
+        run: |
+          set -euo pipefail
+          body=$(jq -nc --arg id "$APP_ID" --arg t "${GITHUB_SHA::7}" '{applicationId:$id, title:("deploy " + $t)}')
+          curl -fsS -o /dev/null -X POST "$DOKPLOY_URL/api/application.deploy" \
+            -H "x-api-key: $DOKPLOY_TOKEN" -H 'content-type: application/json' -d "$body"
+
+      - name: Wait for the new version
+        run: |
+          set -euo pipefail
+          deadline=$(( $(date +%s) + TIMEOUT ))
+          while :; do
+            version=$(curl -fsS --max-time 10 -H 'cache-control: no-cache' "$HEALTH_URL" 2>/dev/null | jq -r '.version // empty' 2>/dev/null || true)
+            if [ "$version" = "$GITHUB_SHA" ]; then
+              echo "Live at $GITHUB_SHA"
+              exit 0
+            fi
+            if [ "$(date +%s)" -ge "$deadline" ]; then
+              echo "::error::$HEALTH_URL still reports '${version:-nothing}' after ${TIMEOUT}s; expected $GITHUB_SHA"
+              exit 1
+            fi
+            sleep 10
+          done
+
+      - name: Notify
+        if: always()
+        env:
+          TG_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TG_CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
+          STATUS: ${{ job.status }}
+        run: |
+          [ -n "${TG_TOKEN:-}" ] && [ -n "${TG_CHAT:-}" ] || exit 0
+          icon=$([ "$STATUS" = success ] && echo "✅" || echo "❌")
+          text=$(printf '%s %s %s → %s\n%s' "$icon" "$GITHUB_REPOSITORY" "${GITHUB_SHA::7}" "$STATUS" \
+            "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID")
+          curl -fsS -o /dev/null "https://api.telegram.org/bot$TG_TOKEN/sendMessage" \
+            --data-urlencode "chat_id=$TG_CHAT" --data-urlencode "text=$text" || true

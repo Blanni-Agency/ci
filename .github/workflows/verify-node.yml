@@ -1,0 +1,86 @@
+name: verify-node
+
+# Lint, typecheck and unit tests for Bun or npm projects.
+# Scripts that a project does not define are skipped with a notice.
+on:
+  workflow_call:
+    inputs:
+      package-manager:
+        description: bun | npm
+        type: string
+        default: bun
+      bun-version:
+        type: string
+        default: "1.4.0"
+      node-version:
+        type: string
+        default: "22"
+      working-directory:
+        type: string
+        default: "."
+      scripts:
+        description: package.json scripts to run, in order, separated by spaces
+        type: string
+        default: "lint typecheck test"
+
+permissions: {}
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - if: inputs.package-manager == 'bun'
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: ${{ inputs.bun-version }}
+
+      - if: inputs.package-manager == 'bun'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles(format('{0}/bun.lock', inputs.working-directory)) }}
+          restore-keys: bun-${{ runner.os }}-
+
+      - if: inputs.package-manager == 'npm'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ inputs.node-version }}
+          cache: npm
+          cache-dependency-path: ${{ inputs.working-directory }}/package-lock.json
+
+      - name: Install dependencies
+        env:
+          PM: ${{ inputs.package-manager }}
+        run: |
+          set -euo pipefail
+          case "$PM" in
+            bun) bun install --frozen-lockfile ;;
+            npm) npm ci ;;
+            *) echo "::error::package-manager must be bun or npm"; exit 1 ;;
+          esac
+
+      - name: Run checks
+        env:
+          PM: ${{ inputs.package-manager }}
+          SCRIPTS: ${{ inputs.scripts }}
+        run: |
+          set -euo pipefail
+          for script in $SCRIPTS; do
+            if node -e "const s=require('./package.json').scripts||{};process.exit(s[process.argv[1]]?0:1)" "$script"; then
+              echo "::group::$script"
+              "$PM" run "$script"
+              echo "::endgroup::"
+            else
+              echo "::notice::Script '$script' is not defined; skipped."
+            fi
+          done
